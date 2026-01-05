@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>XGBoost — Prediksi Kelulusan</title>
+
+  <!-- Bootstrap 5 -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+
+  <!-- Bootstrap Icons -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+
+  <link href="{{ url_for('static', filename='style.css') }}" rel="stylesheet">
+
+  <style>
+    /* opsional kalau style.css kamu belum punya */
+    .steps { display:flex; gap:8px; flex-wrap:wrap; }
+    .step { padding:8px 10px; border:1px solid #ddd; border-radius:10px; font-size:13px; }
+    .step.active { background:#0d6efd; color:white; border-color:#0d6efd; }
+    .fields-grid{
+      display:grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap:10px;
+    }
+    @media (max-width: 1200px){
+      .fields-grid{ grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 700px){
+      .fields-grid{ grid-template-columns: repeat(1, minmax(0, 1fr)); }
+    }
+    .field-col{ }
+    .field-col-wide{ max-width: 520px; }
+    .title-icon { font-size: 34px; }
+    .page-title { font-size: 18px; line-height: 1.3; }
+  </style>
+</head>
+
+<main class="container my-4">
+  <div class="row justify-content-center">
+    <div class="col-12">
+
+      <div class="card shadow-sm">
+        <div class="card-body">
+
+          <!-- JUDUL TENGAH + ICON -->
+          <div class="text-center mb-3">
+            <div class="title-icon mb-2">
+              <i class="bi bi-mortarboard-fill"></i>
+            </div>
+            <h3 class="page-title mb-1">
+              Prediksi Kelulusan Mahasiswa Menggunakan Algoritma XGBoost
+              Berdasarkan Data Akademik dan Pola Kebiasaan Belajar
+            </h3>
+            <div class="text-muted">
+              Model XGBoost memprediksi status <b>Lulus (0)→ G3 ≥ 10</b> / <b>Tidak Lulus (1)→ G3 < 10.</b> dari fitur akademik & kebiasaan belajar.
+            </div>
+          </div>
+
+          <!-- Tombol kanan -->
+          <div class="d-flex justify-content-end gap-2 mb-3">
+            <button class="btn btn-outline-secondary btn-sm" type="button" id="btnReset">
+              Reset Form
+            </button>
+            <a class="btn btn-outline-dark btn-sm" href="/" role="button">
+              Refresh
+            </a>
+          </div>
+
+          <!-- Step indicator -->
+          <div class="steps mb-3">
+            <div class="step active" id="step1">1) Pilih Data</div>
+            <div class="step" id="step2">2) Cek & Edit Fitur</div>
+            <div class="step" id="step3">3) Prediksi</div>
+          </div>
+
+          <!-- Dropdown pilih row dataset -->
+          <div class="mb-3">
+            <label class="form-label">Pilih salah satu data (dari CSV)</label>
+            <select id="rowPicker" class="form-select">
+              <option value="" selected>— Pilih salah satu data —</option>
+              {% for label in dropdown_rows %}
+                <option value="{{ loop.index0 }}">{{ label }}</option>
+              {% endfor %}
+            </select>
+            <div class="form-text">
+              Setelah dipilih, semua field akan terisi otomatis sesuai baris dataset.
+            </div>
+          </div>
+
+          <!-- Form -->
+          <form method="POST" action="/predict" id="predictForm">
+            <div class="d-flex align-items-center justify-content-between gap-2">
+              <h6 class="section-title mb-2">Input Fitur</h6>
+              <span class="badge text-bg-light border small">Total fitur: {{ feature_cols|length }}</span>
+            </div>
+
+            <!-- GRID 6 KOLOM -->
+            <div class="fields-grid">
+              {% for c in feature_cols %}
+                <div class="field-col">
+                  <label class="form-label">{{ c }}</label>
+
+                  {% if c in cat_cols %}
+                    <input
+                      class="form-control form-control-sm"
+                      type="text"
+                      name="{{ c }}"
+                      id="field_{{ c }}"
+                      value="{{ form_data.get(c, '') }}"
+                      placeholder="auto / isi manual"
+                      required
+                    />
+                  {% else %}
+                    <input
+                      class="form-control form-control-sm"
+                      type="number"
+                      step="any"
+                      name="{{ c }}"
+                      id="field_{{ c }}"
+                      value="{{ form_data.get(c, '') }}"
+                      placeholder="auto / isi manual"
+                      required
+                    />
+                  {% endif %}
+                </div>
+              {% endfor %}
+            </div>
+
+            {% if show_g3 %}
+              <hr class="my-3">
+              <div class="field-col-wide">
+                <label class="form-label">G3 (Info dari dataset, tidak dipakai untuk prediksi)</label>
+                <input
+                  class="form-control form-control-sm"
+                  type="number"
+                  step="any"
+                  name="G3"
+                  id="field_G3"
+                  value="{{ form_data.get('G3', '') }}"
+                  placeholder="(akan terisi jika pilih row dataset)"
+                />
+                <div class="form-text">
+                  Ditampilkan untuk referensi saja.
+                </div>
+              </div>
+            {% endif %}
+
+            <button class="btn btn-primary w-100 mt-3" type="submit" id="btnPredict">
+              <i class="bi bi-lightning-charge-fill me-1"></i> Prediksi
+            </button>
+
+            <!-- ✅ GRAFIK (tanpa simpan ke static) -->
+            <hr class="my-3">
+            <div class="card border-0 shadow-sm">
+              <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                  <h6 class="mb-0">Grafik Probabilitas Prediksi</h6>
+                  <span class="text-muted small">Update otomatis sesuai input</span>
+                </div>
+                <div class="mt-3">
+                  <canvas id="probChart" height="120"></canvas>
+                </div>
+                <div class="form-text mt-2">
+                  Menampilkan probabilitas <b>Lulus</b> vs <b>Tidak Lulus</b> dari model.
+                </div>
+              </div>
+            </div>
+
+            <!-- HASIL PREDIKSI -->
+            <div class="mt-3">
+              {% if result %}
+                {% if "TIDAK LULUS" in result %}
+                  <div class="alert alert-danger result-box">
+                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                      <div class="result-title"><i class="bi bi-exclamation-triangle-fill me-1"></i> {{ result }}</div>
+                      <span class="badge text-bg-danger">Kelas Positif = 1</span>
+                    </div>
+                    <div class="result-sub mt-1">
+                      Probabilitas Tidak Lulus: <b>{{ (prob*100)|round(2) }}%</b>
+                    </div>
+                  </div>
+                {% else %}
+                  <div class="alert alert-success result-box">
+                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                      <div class="result-title"><i class="bi bi-check-circle-fill me-1"></i> {{ result }}</div>
+                      <span class="badge text-bg-success">Kelas = 0</span>
+                    </div>
+                    <div class="result-sub mt-1">
+                      Probabilitas Tidak Lulus: <b>{{ (prob*100)|round(2) }}%</b>
+                    </div>
+                  </div>
+                {% endif %}
+              {% else %}
+                <div class="alert alert-light result-box">
+                  <div class="result-sub text-muted">
+                    Pilih data dari dropdown atau isi manual, lalu klik <b>Prediksi</b>.
+                  </div>
+                </div>
+              {% endif %}
+            </div>
+          </form>
+
+        </div>
+      </div>
+
+      <!-- Footer -->
+      <div class="text-center text-muted small mt-3">
+        @2026 <b>Prediksi Kelulusan Mahasiswa Menggunakan Algoritma XGBoost</b>
+      </div>
+
+    </div>
+  </div>
+</main>
+
+<!-- Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+<script>
+  const picker = document.getElementById("rowPicker");
+  const step1 = document.getElementById("step1");
+  const step2 = document.getElementById("step2");
+  const step3 = document.getElementById("step3");
+  const btnReset = document.getElementById("btnReset");
+  const form = document.getElementById("predictForm");
+
+  function setStep(activeIndex) {
+    [step1, step2, step3].forEach((el, idx) => {
+      if (idx === activeIndex) el.classList.add("active");
+      else el.classList.remove("active");
+    });
+  }
+
+  // =========================
+  // Chart.js (grafik tanpa file)
+  // =========================
+  const canvas = document.getElementById("probChart");
+  let probChart = null;
+
+  function initChart() {
+    if (!canvas) return;
+    probChart = new Chart(canvas, {
+      type: "bar",
+      data: {
+        labels: ["LULUS (0)", "TIDAK LULUS (1)"],
+        datasets: [{
+          label: "Probabilitas",
+          data: [0, 0]
+        }]
+      },
+      options: {
+        responsive: true,
+        animation: { duration: 250 },
+        scales: {
+          y: {
+            beginAtZero: true,
+            max: 1,
+            ticks: {
+              callback: (v) => (v * 100).toFixed(0) + "%"
+            }
+          }
+        },
+        plugins: {
+          tooltip: {
+            callbacks: {
+              label: (ctx) => (ctx.raw * 100).toFixed(2) + "%"
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function setChartData(probLulus, probTidakLulus) {
+    if (!probChart) return;
+    probChart.data.datasets[0].data = [probLulus, probTidakLulus];
+    probChart.update();
+  }
+
+  function collectFormData() {
+    const fd = new FormData(form);
+    const obj = {};
+    for (const [k, v] of fd.entries()) {
+      if (k === "G3") continue; // G3 hanya info
+      obj[k] = v;
+    }
+    return obj;
+  }
+
+  let debounceTimer = null;
+
+  async function updateChartFromApi() {
+    const payload = collectFormData();
+
+    const anyFilled = Object.values(payload).some(v => String(v).trim() !== "");
+    if (!anyFilled) {
+      setChartData(0, 0);
+      return;
+    }
+
+    try {
+      const res = await fetch("/api/predict_live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+
+      const data = await res.json();
+      if (data && typeof data.prob_lulus === "number") {
+        setChartData(data.prob_lulus, data.prob_tidak_lulus);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  function scheduleLiveUpdate() {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(updateChartFromApi, 250);
+  }
+
+  // Reset form (tanpa reload)
+  btnReset.addEventListener("click", () => {
+    const inputs = form.querySelectorAll("input");
+    inputs.forEach(inp => inp.value = "");
+    picker.value = "";
+    setStep(0);
+    setChartData(0, 0);
+  });
+
+  // Saat pilih row -> isi field -> update chart
+  picker.addEventListener("change", async () => {
+    const rowId = picker.value;
+    if (rowId === "") {
+      setStep(0);
+      setChartData(0, 0);
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/row/${rowId}`);
+      const data = await res.json();
+
+      if (data.error) {
+        alert(data.error);
+        return;
+      }
+
+      for (const [key, val] of Object.entries(data)) {
+        const el = document.getElementById(`field_${key}`);
+        if (el) el.value = val;
+      }
+
+      setStep(1);
+      scheduleLiveUpdate();
+
+    } catch (err) {
+      console.error(err);
+      alert("Gagal mengambil data dari server.");
+    }
+  });
+
+  // Kalau user edit input -> update chart live
+  form.addEventListener("input", () => {
+    if (picker.value !== "") setStep(1);
+    scheduleLiveUpdate();
+  });
+
+  // Saat submit -> step 3
+  form.addEventListener("submit", () => {
+    setStep(2);
+  });
+
+  // init chart
+  initChart();
+
+  // Kalau halaman habis submit /predict, isi grafik dari prob yang sudah ada (supaya konsisten)
+  {% if prob is not none %}
+    setChartData({{ (1 - prob)|float }}, {{ prob|float }});
+  {% endif %}
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
